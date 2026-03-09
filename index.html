@@ -1,0 +1,752 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no" />
+  <title>Coops Proceedings</title>
+  <link href="https://fonts.googleapis.com/css2?family=DM+Sans:wght@400;500;600;700&display=swap" rel="stylesheet" />
+
+  <!-- React + ReactDOM + Babel (loads synchronously before app script) -->
+  <script src="https://unpkg.com/react@18/umd/react.production.min.js"></script>
+  <script src="https://unpkg.com/react-dom@18/umd/react-dom.production.min.js"></script>
+  <script src="https://unpkg.com/@babel/standalone@7.23.5/babel.min.js"></script>
+
+  <style>
+    *, *::before, *::after { box-sizing: border-box; margin: 0; padding: 0; }
+    html, body { height: 100%; }
+    body { background: #080a0f; min-height: 100vh; display: flex; justify-content: center; align-items: flex-start; font-family: 'DM Sans', sans-serif; }
+    #root { width: 390px; min-height: 100vh; background: #161a22; display: flex; flex-direction: column; position: relative; box-shadow: 0 0 0 1px #272d3d, 0 30px 80px rgba(0,0,0,0.6); overflow: hidden; }
+    @media (max-width: 430px) { #root { width: 100%; box-shadow: none; } }
+    input[type="date"]::-webkit-calendar-picker-indicator { filter: invert(0.5); cursor: pointer; }
+    input:focus { outline: none !important; border-color: #4f8ef7 !important; box-shadow: 0 0 0 3px #1e2e50 !important; }
+    input::placeholder { color: #6b7280; }
+    @keyframes spin    { to { transform: rotate(360deg); } }
+    @keyframes fadeUp  { from { opacity:0; transform:translate(-50%,14px); } to { opacity:1; transform:translate(-50%,0); } }
+    @keyframes slideUp { from { transform: translateY(100%); } to { transform: translateY(0); } }
+    ::-webkit-scrollbar { width: 3px; }
+    ::-webkit-scrollbar-thumb { background: #272d3d; border-radius: 3px; }
+  </style>
+</head>
+<body>
+  <div id="root"></div>
+
+  <script type="text/babel">
+    const { useState, useRef, useEffect } = React;
+
+    // ═══════════════════════════════════════════════════════════════
+    //  STEP 1 — Paste your Firebase config here
+    //  STEP 2 — Set DEMO_MODE = false
+    //  Get config from: console.firebase.google.com →
+    //    your project → Project Settings → Your apps → Web app
+    // ═══════════════════════════════════════════════════════════════
+    const DEMO_MODE = true;
+
+    const FIREBASE_CONFIG = {
+      apiKey:            "YOUR_API_KEY",
+      authDomain:        "YOUR_PROJECT.firebaseapp.com",
+      projectId:         "YOUR_PROJECT_ID",
+      storageBucket:     "YOUR_PROJECT.appspot.com",
+      messagingSenderId: "YOUR_SENDER_ID",
+      appId:             "YOUR_APP_ID"
+    };
+
+    // ── In-memory store for demo mode ─────────────────────────────
+    const mem = { users: [], proceedings: [], cashbook: [] };
+
+    // ── DB — unified API for demo & Firebase ──────────────────────
+    const DB = {
+      getUsers: async () => {
+        if (DEMO_MODE) return [...mem.users];
+        const {getDocs,collection}=window._fs;
+        return (await getDocs(collection(window._db,"users"))).docs.map(d=>({id:d.id,...d.data()}));
+      },
+      findUser: async (u) => {
+        if (DEMO_MODE) return mem.users.find(x=>x.username===u)||null;
+        const {getDocs,collection,query,where}=window._fs;
+        const snap=await getDocs(query(collection(window._db,"users"),where("username","==",u)));
+        return snap.empty?null:{id:snap.docs[0].id,...snap.docs[0].data()};
+      },
+      addUser: async (u) => {
+        if (DEMO_MODE) { const e={...u,id:Date.now().toString(),createdAt:new Date().toISOString()}; mem.users.push(e); return e; }
+        const {addDoc,collection}=window._fs;
+        const ref=await addDoc(collection(window._db,"users"),{...u,createdAt:new Date().toISOString()});
+        return {id:ref.id,...u,createdAt:new Date().toISOString()};
+      },
+      updatePassword: async (id,p) => {
+        if (DEMO_MODE) { const u=mem.users.find(x=>x.id===id); if(u) u.password=p; return; }
+        await window._fs.updateDoc(window._fs.doc(window._db,"users",id),{password:p});
+      },
+      addProceeding: async (d) => {
+        if (DEMO_MODE) { const e={...d,id:Date.now().toString(),synced_at:new Date().toISOString()}; mem.proceedings.unshift(e); return e; }
+        const {addDoc,collection}=window._fs;
+        const ref=await addDoc(collection(window._db,"proceedings"),{...d,synced_at:new Date().toISOString()});
+        return {id:ref.id,...d,synced_at:new Date().toISOString()};
+      },
+      getProceedings: async (soc) => {
+        if (DEMO_MODE) return soc?mem.proceedings.filter(p=>p.society===soc):[...mem.proceedings];
+        const {getDocs,collection,query,where}=window._fs;
+        const col=collection(window._db,"proceedings");
+        return (await getDocs(soc?query(col,where("society","==",soc)):col)).docs.map(d=>({id:d.id,...d.data()}));
+      },
+      addCashBook: async (d) => {
+        if (DEMO_MODE) { const e={...d,id:Date.now().toString(),synced_at:new Date().toISOString()}; mem.cashbook.unshift(e); return e; }
+        const {addDoc,collection}=window._fs;
+        const ref=await addDoc(collection(window._db,"cashbook"),{...d,synced_at:new Date().toISOString()});
+        return {id:ref.id,...d,synced_at:new Date().toISOString()};
+      },
+      getCashBook: async (soc) => {
+        if (DEMO_MODE) return soc?mem.cashbook.filter(c=>c.society===soc):[...mem.cashbook];
+        const {getDocs,collection,query,where}=window._fs;
+        const col=collection(window._db,"cashbook");
+        return (await getDocs(soc?query(col,where("society","==",soc)):col)).docs.map(d=>({id:d.id,...d.data()}));
+      },
+    };
+
+    // Firebase init (only when not demo)
+    if (!DEMO_MODE) {
+      (async()=>{
+        try {
+          const {initializeApp}=await import("https://www.gstatic.com/firebasejs/10.12.0/firebase-app.js");
+          const fs=await import("https://www.gstatic.com/firebasejs/10.12.0/firebase-firestore.js");
+          window._db=fs.getFirestore(initializeApp(FIREBASE_CONFIG));
+          window._fs=fs;
+        } catch(e) { console.error("Firebase init failed:",e); }
+      })();
+    }
+
+    // ── Constants ─────────────────────────────────────────────────
+    const MASTER        = {username:"master",password:"master@123",role:"master"};
+    const POSTS         = ["Prabandhak","President","Secretary"];
+    const MEETING_TYPES = ["Managing Committee","GBM / AGM"];
+    const otpStore      = {code:null,userId:null,expiry:null};
+    const genOtp        = () => String(Math.floor(100000+Math.random()*900000));
+    const maskMobile    = m => (m&&m.length)>=4?"XXXXXX"+m.slice(-4):"****";
+    const fmt           = b => !b?"—":b<1024?b+"B":b<1048576?(b/1024).toFixed(1)+"KB":(b/1048576).toFixed(2)+"MB";
+    const SmsService    = {send:async(mob,otp)=>{console.log(`[OTP] ${otp} → ${mob}`);return true;}};
+
+    const C = {
+      bg:"#0d0f14", surface:"#161a22", surfaceHigh:"#1e2330",
+      border:"#272d3d", accent:"#4f8ef7", accentSoft:"#1e2e50",
+      success:"#2dd4a0", successSoft:"#0d3028",
+      error:"#f75f5f", errorSoft:"#3a1414",
+      text:"#e8eaf0", muted:"#6b7280",
+    };
+
+    function Spin({size=16,color="#fff"}) {
+      return <span style={{width:size,height:size,border:`2px solid rgba(255,255,255,0.2)`,borderTop:`2px solid ${color}`,borderRadius:"50%",display:"inline-block",animation:"spin 0.7s linear infinite",flexShrink:0}}/>;
+    }
+
+    function compressImage(file) {
+      return new Promise(resolve=>{
+        const img=new Image(),url=URL.createObjectURL(file);
+        img.onload=()=>{
+          const MAX=800,r=Math.min(1,MAX/Math.max(img.width,img.height));
+          const w=Math.round(img.width*r),h=Math.round(img.height*r);
+          const cv=document.createElement("canvas");cv.width=w;cv.height=h;
+          const ctx=cv.getContext("2d");ctx.fillStyle="#fff";ctx.fillRect(0,0,w,h);ctx.drawImage(img,0,0,w,h);
+          URL.revokeObjectURL(url);
+          const mb=file.size/1048576,q=mb>5?0.3:mb>2?0.45:mb>1?0.55:0.65;
+          cv.toBlob(blob=>resolve({blob,preview:cv.toDataURL("image/jpeg",q),originalSize:file.size,compressedSize:blob.size,name:file.name.replace(/\.[^.]+$/,"")+"_min.jpg"}),"image/jpeg",q);
+        };
+        img.onerror=()=>URL.revokeObjectURL(url);img.src=url;
+      });
+    }
+
+    async function compressPdf(file) {
+      if (!window.pdfjsLib) {
+        await new Promise((res,rej)=>{
+          const s=document.createElement("script");
+          s.src="https://cdnjs.cloudflare.com/ajax/libs/pdf.js/3.11.174/pdf.min.js";
+          s.onload=()=>{window.pdfjsLib.GlobalWorkerOptions.workerSrc="https://cdnjs.cloudflare.com/ajax/libs/pdf.js/3.11.174/pdf.worker.min.js";res();};
+          s.onerror=rej;document.head.appendChild(s);
+        });
+      }
+      const pdf=await window.pdfjsLib.getDocument({data:await file.arrayBuffer()}).promise;
+      let total=0,preview=null,blobs=[];
+      for(let p=1;p<=pdf.numPages;p++){
+        const page=await pdf.getPage(p),vp=page.getViewport({scale:1.2});
+        const cv=document.createElement("canvas");cv.width=vp.width;cv.height=vp.height;
+        const ctx=cv.getContext("2d");ctx.fillStyle="#fff";ctx.fillRect(0,0,cv.width,cv.height);
+        await page.render({canvasContext:ctx,viewport:vp}).promise;
+        let best=null;
+        for(const q of[0.75,0.55,0.4,0.3]){const b=await new Promise(r=>cv.toBlob(r,"image/jpeg",q));if(!best||b.size<best.size)best=b;}
+        blobs.push(best);total+=best.size;
+        if(p===1)preview=cv.toDataURL("image/jpeg",0.4);
+      }
+      return {blobs,preview,originalSize:file.size,compressedSize:total,numPages:pdf.numPages};
+    }
+
+    // ─────────────────────────────────────────────────────────────
+    function LoginScreen({onLogin}) {
+      const [screen,setScreen]=useState("login");
+      const [user,setUser]=useState("");const [pass,setPass]=useState("");const [showPw,setShowPw]=useState(false);
+      const [loading,setLoading]=useState(false);const [error,setError]=useState("");
+      const [fpUser,setFpUser]=useState("");const [otp,setOtp]=useState("");const [entered,setEntered]=useState("");
+      const [masked,setMasked]=useState("");const [timer,setTimer]=useState(0);
+      const [newPw,setNewPw]=useState("");const [confPw,setConfPw]=useState("");const [showNew,setShowNew]=useState(false);const [done,setDone]=useState(false);
+
+      const S={fontSize:11,fontWeight:700,color:C.muted,textTransform:"uppercase",letterSpacing:"0.08em",display:"block",marginBottom:7};
+      const I=err=>({width:"100%",background:C.surfaceHigh,border:`1.5px solid ${err?C.error:C.border}`,borderRadius:12,padding:"13px 16px",fontSize:14,color:C.text,fontFamily:"inherit",outline:"none"});
+      const PB={width:"100%",padding:"14px",borderRadius:13,border:"none",fontSize:15,fontWeight:700,background:C.accent,color:"#fff",cursor:"pointer",display:"flex",alignItems:"center",justifyContent:"center",gap:8};
+      const GB={background:"none",border:"none",color:C.accent,fontSize:13,fontWeight:600,cursor:"pointer",textDecoration:"underline"};
+      const ErrBox=({msg})=>msg?<div style={{background:C.errorSoft,border:`1px solid ${C.error}`,borderRadius:10,padding:"10px 14px",fontSize:13,color:C.error,marginBottom:14,fontWeight:500}}>⚠ {msg}</div>:null;
+
+      async function doLogin(){
+        if(!user||!pass){setError("Please enter username and password");return;}
+        setLoading(true);setError("");
+        try{
+          if(user===MASTER.username&&pass===MASTER.password){onLogin({role:"master",username:user});return;}
+          const found=await DB.findUser(user);
+          if(found&&found.password===pass)onLogin({role:"user",...found});
+          else setError("Invalid username or password");
+        }catch{setError("Connection error. Please try again.");}
+        setLoading(false);
+      }
+
+      async function doSendOtp(){
+        setError("");setLoading(true);
+        try{
+          const found=await DB.findUser(fpUser.trim());
+          if(!found){setError("No account found with this username");setLoading(false);return;}
+          if(!found.mobile){setError("No mobile number registered");setLoading(false);return;}
+          const code=genOtp();otpStore.code=code;otpStore.userId=found.id;otpStore.expiry=Date.now()+300000;
+          await SmsService.send(found.mobile,code);
+          setOtp(code);setMasked(maskMobile(found.mobile));setScreen("otp");setTimer(300);
+          const iv=setInterval(()=>setTimer(t=>{if(t<=1){clearInterval(iv);return 0;}return t-1;}),1000);
+        }catch{setError("Failed to send OTP.");}
+        setLoading(false);
+      }
+
+      function doVerify(){
+        setError("");
+        if(!entered){setError("Please enter the OTP");return;}
+        if(Date.now()>otpStore.expiry){setError("OTP expired. Please request a new one.");return;}
+        if(entered.trim()!==otpStore.code){setError("Incorrect OTP. Try again.");return;}
+        setScreen("reset");
+      }
+
+      async function doReset(){
+        setError("");
+        if(!newPw){setError("Please enter a new password");return;}
+        if(newPw.length<6){setError("Password must be at least 6 characters");return;}
+        if(newPw!==confPw){setError("Passwords do not match");return;}
+        await DB.updatePassword(otpStore.userId,newPw);otpStore.code=null;setDone(true);
+        setTimeout(()=>{setScreen("login");setDone(false);setFpUser("");setEntered("");setNewPw("");setConfPw("");},2000);
+      }
+
+      const subtitle=screen==="login"?"Sign in to continue":screen==="forgot_username"?"Forgot Password · Step 1 of 3":screen==="otp"?"Forgot Password · Step 2 of 3":"Forgot Password · Step 3 of 3";
+
+      return(
+        <div style={{flex:1,display:"flex",flexDirection:"column",alignItems:"center",justifyContent:"center",padding:"28px 24px",background:C.bg,overflowY:"auto"}}>
+          <div style={{width:60,height:60,borderRadius:16,background:C.accentSoft,border:`2px solid ${C.accent}`,display:"flex",alignItems:"center",justifyContent:"center",fontSize:28,marginBottom:14}}>📋</div>
+          <div style={{fontSize:19,fontWeight:700,color:C.text,marginBottom:3}}>Coops Proceedings</div>
+          <div style={{fontSize:11,color:C.muted,marginBottom:28}}>{subtitle}</div>
+
+          {screen==="login"&&(
+            <div style={{width:"100%"}}>
+              <div style={{marginBottom:14}}><label style={S}>Username</label><input type="text" placeholder="Enter username" value={user} onChange={e=>{setUser(e.target.value);setError("");}} onKeyDown={e=>e.key==="Enter"&&doLogin()} style={I(error)}/></div>
+              <div style={{marginBottom:18}}><label style={S}>Password</label>
+                <div style={{position:"relative"}}>
+                  <input type={showPw?"text":"password"} placeholder="Enter password" value={pass} onChange={e=>{setPass(e.target.value);setError("");}} onKeyDown={e=>e.key==="Enter"&&doLogin()} style={{...I(error),paddingRight:44}}/>
+                  <button onClick={()=>setShowPw(p=>!p)} style={{position:"absolute",right:14,top:"50%",transform:"translateY(-50%)",background:"none",border:"none",color:C.muted,cursor:"pointer",fontSize:16}}>{showPw?"🙈":"👁"}</button>
+                </div>
+              </div>
+              <ErrBox msg={error}/>
+              <button onClick={doLogin} disabled={loading} style={{...PB,opacity:loading?0.8:1}}>{loading?<><Spin/> Signing in…</>:"Sign In →"}</button>
+              <div style={{marginTop:16,textAlign:"center"}}><button onClick={()=>{setScreen("forgot_username");setError("");}} style={GB}>Forgot Password?</button></div>
+              <div style={{marginTop:14,fontSize:11,color:C.muted,textAlign:"center"}}>Contact your administrator for access</div>
+            </div>
+          )}
+
+          {screen==="forgot_username"&&(
+            <div style={{width:"100%"}}>
+              <div style={{background:C.surfaceHigh,borderRadius:12,padding:"13px 15px",marginBottom:18,fontSize:12,color:C.muted,lineHeight:1.6}}>📱 Enter your username and we'll send a one-time password to your registered mobile number.</div>
+              <div style={{marginBottom:18}}><label style={S}>Username</label><input type="text" placeholder="Enter your username" value={fpUser} onChange={e=>{setFpUser(e.target.value);setError("");}} onKeyDown={e=>e.key==="Enter"&&doSendOtp()} style={I(error)}/></div>
+              <ErrBox msg={error}/>
+              <button onClick={doSendOtp} disabled={loading} style={{...PB,opacity:loading?0.8:1}}>{loading?<><Spin/> Sending OTP…</>:"Send OTP →"}</button>
+              <div style={{marginTop:14,textAlign:"center"}}><button onClick={()=>{setScreen("login");setError("");setFpUser("");}} style={GB}>← Back to Sign In</button></div>
+            </div>
+          )}
+
+          {screen==="otp"&&(
+            <div style={{width:"100%"}}>
+              <div style={{background:C.successSoft,border:`1px solid rgba(45,212,160,0.3)`,borderRadius:12,padding:"13px 15px",marginBottom:18,fontSize:12,color:C.success,fontWeight:500}}>
+                ✓ OTP sent to <strong>{masked}</strong>
+                <div style={{marginTop:5,fontSize:11,color:C.muted,fontWeight:400}}>Demo OTP: <span style={{fontFamily:"monospace",fontWeight:700,color:C.accent,letterSpacing:3}}>{otp}</span></div>
+              </div>
+              <div style={{marginBottom:14}}><label style={S}>Enter 6-digit OTP</label><input type="number" placeholder="_ _ _ _ _ _" value={entered} onChange={e=>{setEntered(e.target.value.slice(0,6));setError("");}} onKeyDown={e=>e.key==="Enter"&&doVerify()} style={{...I(error),fontSize:22,fontWeight:700,letterSpacing:8,textAlign:"center"}}/></div>
+              <div style={{textAlign:"center",marginBottom:14}}>
+                {timer>0?<span style={{fontSize:12,color:C.muted}}>Expires in <span style={{color:timer<60?C.error:C.accent,fontWeight:700}}>{Math.floor(timer/60)}:{String(timer%60).padStart(2,"0")}</span></span>
+                        :<button onClick={()=>{setScreen("forgot_username");setEntered("");setError("");}} style={GB}>OTP expired · Resend</button>}
+              </div>
+              <ErrBox msg={error}/>
+              <button onClick={doVerify} style={PB}>Verify OTP →</button>
+              <div style={{marginTop:14,textAlign:"center"}}><button onClick={()=>{setScreen("forgot_username");setEntered("");setError("");}} style={GB}>← Back</button></div>
+            </div>
+          )}
+
+          {screen==="reset"&&(
+            <div style={{width:"100%"}}>
+              {done?(
+                <div style={{background:C.successSoft,border:`1px solid rgba(45,212,160,0.3)`,borderRadius:14,padding:"24px 18px",textAlign:"center"}}>
+                  <div style={{fontSize:40,marginBottom:12}}>✅</div>
+                  <div style={{fontWeight:700,fontSize:15,color:C.success,marginBottom:5}}>Password Reset Successfully!</div>
+                  <div style={{fontSize:12,color:C.muted}}>Redirecting to sign in…</div>
+                </div>
+              ):(<>
+                <div style={{background:C.surfaceHigh,borderRadius:12,padding:"12px 15px",marginBottom:18,fontSize:12,color:C.muted}}>🔒 OTP verified. Set your new password.</div>
+                <div style={{marginBottom:14}}><label style={S}>New Password</label>
+                  <div style={{position:"relative"}}>
+                    <input type={showNew?"text":"password"} placeholder="Min 6 characters" value={newPw} onChange={e=>{setNewPw(e.target.value);setError("");}} style={{...I(error),paddingRight:44}}/>
+                    <button onClick={()=>setShowNew(p=>!p)} style={{position:"absolute",right:14,top:"50%",transform:"translateY(-50%)",background:"none",border:"none",color:C.muted,cursor:"pointer",fontSize:16}}>{showNew?"🙈":"👁"}</button>
+                  </div>
+                </div>
+                <div style={{marginBottom:18}}><label style={S}>Confirm Password</label>
+                  <input type="password" placeholder="Re-enter new password" value={confPw} onChange={e=>{setConfPw(e.target.value);setError("");}} onKeyDown={e=>e.key==="Enter"&&doReset()} style={I(confPw&&newPw!==confPw)}/>
+                  {confPw&&newPw!==confPw&&<p style={{color:C.error,fontSize:11,marginTop:5}}>⚠ Passwords do not match</p>}
+                </div>
+                <ErrBox msg={error}/>
+                <button onClick={doReset} style={PB}>Reset Password ✓</button>
+              </>)}
+            </div>
+          )}
+        </div>
+      );
+    }
+
+    // ─────────────────────────────────────────────────────────────
+    function MasterDashboard({allProceedings,allCashBooks}) {
+      const [view,setView]=useState("users");
+      const [users,setUsers]=useState([]);const [ul,setUl]=useState(true);
+      const [form,setForm]=useState({society:"",post:"",name:"",mobile:"",username:"",password:""});
+      const [fe,setFe]=useState({});const [saved,setSaved]=useState(false);
+      useEffect(()=>{DB.getUsers().then(u=>{setUsers(u);setUl(false);});},[]);
+      const fld=(k,v)=>{setForm(f=>({...f,[k]:v}));setFe(e=>{const n={...e};delete n[k];return n;});};
+      const IS=err=>({width:"100%",background:C.bg,border:`1.5px solid ${err?C.error:C.border}`,borderRadius:10,padding:"10px 13px",fontSize:13,color:C.text,fontFamily:"inherit",outline:"none"});
+      const LB={fontSize:10,fontWeight:700,color:C.muted,textTransform:"uppercase",letterSpacing:"0.08em",display:"block",marginBottom:7};
+
+      async function createUser(){
+        const errs={};
+        if(!form.society.trim())errs.society="Required";if(!form.post)errs.post="Required";if(!form.name.trim())errs.name="Required";
+        if(!form.mobile.trim())errs.mobile="Required";else if(!/^\d{10}$/.test(form.mobile.trim()))errs.mobile="Enter valid 10-digit number";
+        if(!form.username.trim())errs.username="Required";else if(await DB.findUser(form.username))errs.username="Username already taken";
+        if(!form.password.trim())errs.password="Required";else if(form.password.length<6)errs.password="Min 6 characters";
+        if(Object.keys(errs).length){setFe(errs);return;}
+        const entry=await DB.addUser(form);setUsers(u=>[...u,entry]);
+        setForm({society:"",post:"",name:"",mobile:"",username:"",password:""});setSaved(true);
+        setTimeout(()=>{setSaved(false);setView("users");},1400);
+      }
+
+      return(
+        <div style={{flex:1,display:"flex",flexDirection:"column",overflow:"hidden"}}>
+          <div style={{background:C.bg,padding:"12px 18px",borderBottom:`1px solid ${C.border}`,flexShrink:0}}>
+            <div style={{fontWeight:700,fontSize:15,color:C.text}}>👑 Master Dashboard</div>
+            <div style={{fontSize:11,color:C.muted,marginTop:1}}>User management & data overview</div>
+          </div>
+          <div style={{display:"flex",background:C.bg,borderBottom:`1px solid ${C.border}`,flexShrink:0}}>
+            {[{id:"users",label:`👥 Users (${users.length})`},{id:"create",label:"➕ Create User"},{id:"data",label:`📊 Data (${allProceedings.length+allCashBooks.length})`}].map(({id,label})=>(
+              <div key={id} onClick={()=>setView(id)} style={{flex:1,padding:"11px 0",textAlign:"center",fontSize:11,fontWeight:view===id?700:400,color:view===id?C.accent:C.muted,borderBottom:view===id?`2px solid ${C.accent}`:"2px solid transparent",cursor:"pointer"}}>{label}</div>
+            ))}
+          </div>
+          <div style={{flex:1,overflowY:"auto",padding:"16px"}}>
+            {view==="users"&&(ul
+              ?<div style={{textAlign:"center",padding:"50px 20px"}}><Spin size={28} color={C.accent}/><div style={{marginTop:12,fontSize:13,color:C.muted}}>Loading users…</div></div>
+              :users.length===0
+                ?<div style={{textAlign:"center",padding:"50px 20px",color:C.muted}}><div style={{fontSize:40,marginBottom:12}}>👥</div><div style={{fontWeight:600,color:C.text,marginBottom:6}}>No users yet</div><div style={{fontSize:13}}>Go to "Create User" tab</div></div>
+                :users.map(u=>(
+                  <div key={u.id} style={{background:C.surfaceHigh,borderRadius:14,border:`1px solid ${C.border}`,padding:"14px 16px",marginBottom:12}}>
+                    <div style={{display:"flex",justifyContent:"space-between",alignItems:"flex-start"}}>
+                      <div style={{display:"flex",alignItems:"center",gap:11}}>
+                        <div style={{width:40,height:40,borderRadius:"50%",background:C.accentSoft,border:`2px solid ${C.accent}`,display:"flex",alignItems:"center",justifyContent:"center",fontSize:18,flexShrink:0}}>👤</div>
+                        <div><div style={{fontWeight:700,fontSize:14,color:C.text}}>{u.name}</div><div style={{fontSize:12,color:C.accent,fontWeight:600,marginTop:1}}>{u.post}</div></div>
+                      </div>
+                      <span style={{background:C.accentSoft,color:C.accent,fontSize:10,fontWeight:700,padding:"3px 9px",borderRadius:20}}>USER</span>
+                    </div>
+                    <div style={{height:1,background:C.border,margin:"11px 0"}}/>
+                    {[["🏢 Society",u.society],["📱 Mobile",u.mobile||"—"],["🔑 Username",u.username],["📅 Created",new Date(u.createdAt).toLocaleDateString("en-IN",{day:"numeric",month:"short",year:"numeric"})]].map(([k,v])=>(
+                      <div key={k} style={{display:"flex",gap:8,marginBottom:4}}><span style={{fontSize:11,color:C.muted,width:84,flexShrink:0}}>{k}</span><span style={{fontSize:12,color:C.text}}>{v}</span></div>
+                    ))}
+                  </div>
+                ))
+            )}
+            {view==="create"&&(
+              <div>
+                {saved&&<div style={{background:C.successSoft,border:`1px solid ${C.success}`,borderRadius:12,padding:"12px 16px",marginBottom:16,display:"flex",alignItems:"center",gap:10}}><span style={{fontSize:20}}>✅</span><span style={{fontSize:14,fontWeight:600,color:C.success}}>User created successfully!</span></div>}
+                {[{k:"society",l:"🏢 Society Name",p:"e.g. Sunshine CHS Ltd.",t:"text"},{k:"name",l:"👤 Full Name",p:"e.g. Rajesh Kumar",t:"text"},{k:"mobile",l:"📱 Mobile No.",p:"10-digit number",t:"tel"},{k:"username",l:"🔑 Username",p:"e.g. rajesh.kumar",t:"text"},{k:"password",l:"🔒 Password",p:"Min 6 characters",t:"password"}].map(({k,l,p,t})=>(
+                  <div key={k} style={{background:C.surfaceHigh,borderRadius:12,border:`1px solid ${fe[k]?C.error:C.border}`,padding:"13px 14px",marginBottom:12}}>
+                    <label style={LB}>{l} <span style={{color:C.error}}>*</span></label>
+                    <input type={t} placeholder={p} value={form[k]} onChange={e=>fld(k,e.target.value)} style={IS(fe[k])}/>
+                    {fe[k]&&<p style={{color:C.error,fontSize:11,marginTop:5}}>⚠ {fe[k]}</p>}
+                  </div>
+                ))}
+                <div style={{background:C.surfaceHigh,borderRadius:12,border:`1px solid ${fe.post?C.error:C.border}`,padding:"13px 14px",marginBottom:16}}>
+                  <label style={LB}>📌 Post <span style={{color:C.error}}>*</span></label>
+                  <div style={{display:"flex",flexWrap:"wrap",gap:7}}>
+                    {POSTS.map(p=>{const a=form.post===p;return <div key={p} onClick={()=>fld("post",p)} style={{padding:"7px 14px",borderRadius:20,fontSize:12,fontWeight:a?700:500,border:`1.5px solid ${a?C.accent:C.border}`,background:a?C.accentSoft:"transparent",color:a?C.accent:C.muted,cursor:"pointer",userSelect:"none"}}>{p}</div>;})}
+                  </div>
+                  {fe.post&&<p style={{color:C.error,fontSize:11,marginTop:7}}>⚠ {fe.post}</p>}
+                </div>
+                <button onClick={createUser} style={{width:"100%",padding:"14px",borderRadius:13,border:"none",fontSize:15,fontWeight:700,background:saved?C.success:C.accent,color:"#fff",cursor:"pointer"}}>{saved?"✓ Created!":"Create User"}</button>
+              </div>
+            )}
+            {view==="data"&&(
+              allProceedings.length===0&&allCashBooks.length===0
+                ?<div style={{textAlign:"center",padding:"50px 20px",color:C.muted}}><div style={{fontSize:40,marginBottom:12}}>📊</div><div style={{fontWeight:600,color:C.text,marginBottom:6}}>No data yet</div></div>
+                :<>
+                  {allProceedings.length>0&&<><div style={{fontSize:11,fontWeight:700,color:C.muted,textTransform:"uppercase",letterSpacing:"0.08em",marginBottom:10}}>📋 Proceedings ({allProceedings.length})</div>{allProceedings.map(s=><div key={s.id} style={{background:C.surfaceHigh,borderRadius:12,border:`1px solid ${C.border}`,padding:"13px",marginBottom:10}}><div style={{fontWeight:700,fontSize:13,color:C.text}}>{s.meeting_type}</div><div style={{fontSize:12,color:C.muted,marginTop:3}}>📅 {new Date(s.meeting_date+"T12:00:00").toLocaleDateString("en-IN",{day:"numeric",month:"short",year:"numeric"})}</div></div>)}</>}
+                  {allCashBooks.length>0&&<><div style={{fontSize:11,fontWeight:700,color:C.muted,textTransform:"uppercase",letterSpacing:"0.08em",marginBottom:10,marginTop:allProceedings.length?16:0}}>📒 Cash Book ({allCashBooks.length})</div>{allCashBooks.map(cb=><div key={cb.id} style={{background:C.surfaceHigh,borderRadius:12,border:`1px solid ${C.border}`,padding:"13px",marginBottom:10}}><div style={{fontWeight:700,fontSize:13,color:C.text}}>📒 Cash Book</div><div style={{fontSize:12,color:C.muted,marginTop:3}}>📅 {new Date(cb.cb_date+"T12:00:00").toLocaleDateString("en-IN",{day:"numeric",month:"short",year:"numeric"})}</div><div style={{fontSize:13,color:C.success,fontWeight:700,marginTop:4}}>₹ {Number(cb.closing_balance).toLocaleString("en-IN")}</div></div>)}</>}
+                </>
+            )}
+          </div>
+        </div>
+      );
+    }
+
+    // ─────────────────────────────────────────────────────────────
+    function UploadZone({pdfFile,setPdfFile,pdfComp,setPdfComp,pdfCompr,setPdfCompr,images,setImages,compr,setCompr,errors,errKey,setErrors,lightbox,setLightbox}) {
+      const [dragOver,setDragOver]=useState(false);
+      const pdfRef=useRef();const imgRef=useRef();
+
+      async function onPdf(file){
+        if(!file||file.type!=="application/pdf")return;
+        if(file.size>20*1024*1024){alert("PDF must be under 20MB");return;}
+        setPdfFile(file);setPdfComp(null);setPdfCompr(true);
+        setErrors(e=>{const n={...e};delete n[errKey];return n;});
+        try{setPdfComp(await compressPdf(file));}catch(err){console.warn(err);}
+        setPdfCompr(false);
+      }
+      async function onImgs(e){
+        const files=Array.from(e.target.files||[]);if(!files.length)return;
+        setCompr(true);setErrors(ex=>{const n={...ex};delete n[errKey];return n;});
+        try{const r=await Promise.all(files.map(compressImage));setImages(prev=>[...prev,...r]);}catch(err){console.warn(err);}
+        setCompr(false);e.target.value="";
+      }
+
+      return(
+        <div style={{background:C.surfaceHigh,borderRadius:14,border:`1px solid ${errors[errKey]?C.error:C.border}`,padding:"14px",marginBottom:16}}>
+          <label style={{fontSize:11,fontWeight:700,color:C.muted,textTransform:"uppercase",letterSpacing:"0.09em",display:"flex",alignItems:"center",gap:5,marginBottom:12}}>📎 Attachment <span style={{color:C.error}}>*</span><span style={{fontWeight:400,fontSize:10,textTransform:"none",letterSpacing:0,color:C.muted}}>PDF or images · auto-compressed</span></label>
+          <div style={{display:"flex",gap:10,marginBottom:12}}>
+            <div onDragOver={e=>{e.preventDefault();setDragOver(true);}} onDragLeave={()=>setDragOver(false)} onDrop={e=>{e.preventDefault();setDragOver(false);onPdf(e.dataTransfer.files[0]);}} onClick={()=>pdfRef.current&&pdfRef.current.click()} style={{flex:1,border:`2px dashed ${dragOver?C.accent:pdfFile?C.success:C.border}`,borderRadius:12,padding:"16px 8px",textAlign:"center",background:dragOver?C.accentSoft:pdfFile?C.successSoft:C.bg,cursor:"pointer"}}>
+              <div style={{fontSize:24,marginBottom:4}}>{pdfFile?"📄":"📂"}</div>
+              <div style={{fontSize:11,fontWeight:600,color:pdfFile?C.success:C.text,marginBottom:2}}>{pdfFile?"PDF attached":"Browse PDF"}</div>
+              <div style={{fontSize:10,color:C.muted}}>{pdfFile?fmt(pdfFile.size):"Max 20 MB"}</div>
+              <input ref={pdfRef} type="file" accept="application/pdf" style={{display:"none"}} onChange={e=>onPdf(e.target.files[0])}/>
+            </div>
+            <div onClick={()=>!compr&&imgRef.current&&imgRef.current.click()} style={{flex:1,border:`2px dashed ${images.length?C.success:C.border}`,borderRadius:12,padding:"16px 8px",textAlign:"center",background:images.length?C.successSoft:C.bg,cursor:compr?"default":"pointer",position:"relative",overflow:"hidden"}}>
+              {compr&&<div style={{position:"absolute",inset:0,background:"rgba(13,15,20,0.75)",display:"flex",alignItems:"center",justifyContent:"center",borderRadius:10}}><Spin size={22}/></div>}
+              <div style={{fontSize:24,marginBottom:4}}>📷</div>
+              <div style={{fontSize:11,fontWeight:600,color:images.length?C.success:C.text,marginBottom:2}}>{images.length?`${images.length} image${images.length>1?"s":""}`:"Capture / Upload"}</div>
+              <div style={{fontSize:10,color:C.muted}}>{images.length?"tap to add more":"camera · gallery · files"}</div>
+              <input ref={imgRef} type="file" accept="image/*" multiple style={{display:"none"}} onChange={onImgs}/>
+            </div>
+          </div>
+          {pdfFile&&(
+            <div style={{background:C.bg,borderRadius:10,border:`1.5px solid ${pdfCompr?C.accent:C.success}`,padding:"10px 13px",display:"flex",alignItems:"center",gap:10,marginBottom:10}}>
+              {pdfComp&&pdfComp.preview?<img src={pdfComp.preview} alt="" style={{width:32,height:44,objectFit:"cover",borderRadius:5,border:`1px solid ${C.border}`,flexShrink:0}}/>
+                :<div style={{width:32,height:44,background:C.successSoft,borderRadius:6,display:"flex",flexDirection:"column",alignItems:"center",justifyContent:"center",flexShrink:0}}>{pdfCompr?<Spin size={14} color={C.accent}/>:<><span style={{fontSize:16}}>📄</span><span style={{fontSize:7,color:C.success,fontWeight:900}}>PDF</span></>}</div>}
+              <div style={{flex:1,minWidth:0}}>
+                <div style={{fontWeight:600,fontSize:12,color:C.text,overflow:"hidden",textOverflow:"ellipsis",whiteSpace:"nowrap"}}>{pdfFile.name}</div>
+                {pdfCompr?<div style={{fontSize:11,color:C.accent,marginTop:2}}>⚙ Compressing…</div>
+                  :pdfComp?<div style={{fontSize:11,marginTop:2}}><span style={{color:C.success,fontWeight:700}}>{fmt(pdfComp.compressedSize)}</span><span style={{color:C.muted}}> · saved {Math.round((1-pdfComp.compressedSize/pdfFile.size)*100)}%</span></div>
+                  :<div style={{fontSize:11,color:C.muted,marginTop:2}}>{fmt(pdfFile.size)}</div>}
+              </div>
+              <button onClick={()=>{setPdfFile(null);setPdfComp(null);if(pdfRef.current)pdfRef.current.value="";}} style={{background:"none",border:`1px solid ${C.border}`,color:C.muted,borderRadius:6,padding:"4px 9px",fontSize:11,cursor:"pointer"}}>✕</button>
+            </div>
+          )}
+          {images.length>0&&(
+            <div>
+              <div style={{fontSize:10,fontWeight:700,color:C.muted,textTransform:"uppercase",letterSpacing:"0.08em",marginBottom:7}}>{images.length} image{images.length>1?"s":""} · {fmt(images.reduce((a,b)=>a+b.compressedSize,0))} compressed</div>
+              <div style={{display:"grid",gridTemplateColumns:"repeat(4,1fr)",gap:6}}>
+                {images.map((img,i)=>(
+                  <div key={i} style={{position:"relative",aspectRatio:"1",borderRadius:8,overflow:"hidden",border:`1px solid ${C.border}`}}>
+                    <img src={img.preview} alt="" onClick={()=>setLightbox(i)} style={{width:"100%",height:"100%",objectFit:"cover",cursor:"pointer",display:"block"}}/>
+                    <div style={{position:"absolute",top:2,left:2,width:16,height:16,borderRadius:"50%",background:C.accent,fontSize:9,fontWeight:700,color:"#fff",display:"flex",alignItems:"center",justifyContent:"center"}}>{i+1}</div>
+                    <button onClick={e=>{e.stopPropagation();setImages(p=>p.filter((_,j)=>j!==i));}} style={{position:"absolute",top:2,right:2,width:18,height:18,borderRadius:"50%",background:"rgba(0,0,0,0.75)",border:"none",color:"#fff",fontSize:10,cursor:"pointer",display:"flex",alignItems:"center",justifyContent:"center"}}>✕</button>
+                  </div>
+                ))}
+                <div onClick={()=>imgRef.current&&imgRef.current.click()} style={{aspectRatio:"1",borderRadius:8,border:`2px dashed ${C.border}`,background:C.bg,display:"flex",flexDirection:"column",alignItems:"center",justifyContent:"center",cursor:"pointer",gap:2}}>
+                  <span style={{fontSize:20,color:C.muted}}>+</span><span style={{fontSize:9,color:C.muted,fontWeight:600}}>Add</span>
+                </div>
+              </div>
+            </div>
+          )}
+          {errors[errKey]&&<p style={{color:C.error,fontSize:12,marginTop:10,fontWeight:500}}>⚠ {errors[errKey]}</p>}
+        </div>
+      );
+    }
+
+    // ─────────────────────────────────────────────────────────────
+    function NewProceedingsSheet({onClose,onSubmit}) {
+      const [fd,setFd]=useState({meeting_date:"",meeting_type:""});
+      const [pdfFile,setPdfFile]=useState(null);const [pdfComp,setPdfComp]=useState(null);const [pdfCompr,setPdfCompr]=useState(false);
+      const [images,setImages]=useState([]);const [compr,setCompr]=useState(false);
+      const [errors,setErrors]=useState({});const [status,setStatus]=useState("idle");
+      const [agenda,setAgenda]=useState([{id:1,text:""}]);const [lb,setLb]=useState(null);
+      const filled=[fd.meeting_date?1:0,fd.meeting_type?1:0,(pdfFile||images.length)?1:0].reduce((a,b)=>a+b,0);
+      const progress=Math.round((filled/3)*100);const busy=status==="loading"||compr||pdfCompr;
+      const fld=(k,v)=>{setFd(d=>({...d,[k]:v}));setErrors(e=>{const n={...e};delete n[k];return n;});};
+
+      async function submit(){
+        const errs={};
+        if(!fd.meeting_date)errs.meeting_date="Please select a date";
+        if(!fd.meeting_type)errs.meeting_type="Please select a meeting type";
+        if(!pdfFile&&!images.length)errs.attach="Please attach a PDF or capture images";
+        if(Object.keys(errs).length){setErrors(errs);return;}
+        setStatus("loading");
+        try{
+          const entry=await DB.addProceeding({meeting_date:fd.meeting_date,meeting_type:fd.meeting_type,pdf_name:pdfFile&&pdfFile.name,pdf_size_original:pdfFile&&pdfFile.size,pdf_size_compressed:(pdfComp&&pdfComp.compressedSize)||(pdfFile&&pdfFile.size),pdf_pages:pdfComp&&pdfComp.numPages,images:images.map(i=>({name:i.name,originalSize:i.originalSize,compressedSize:i.compressedSize})),agenda:agenda.filter(a=>a.text.trim()).map((a,i)=>({sno:i+1,text:a.text.trim()})),submitted_at:new Date().toISOString()});
+          onSubmit(entry);onClose();
+        }catch(e){console.error(e);setStatus("error");setTimeout(()=>setStatus("idle"),2000);}
+      }
+
+      return(<>
+        <div onClick={onClose} style={{position:"absolute",inset:0,background:"rgba(0,0,0,0.6)",zIndex:200}}/>
+        <div style={{position:"absolute",bottom:0,left:0,right:0,maxHeight:"92%",background:C.surface,borderRadius:"20px 20px 0 0",zIndex:201,display:"flex",flexDirection:"column",animation:"slideUp 0.3s cubic-bezier(0.32,0.72,0,1)",boxShadow:"0 -20px 60px rgba(0,0,0,0.5)"}}>
+          <div style={{padding:"12px 20px 0",flexShrink:0}}>
+            <div style={{width:36,height:4,background:C.border,borderRadius:4,margin:"0 auto 14px"}}/>
+            <div style={{display:"flex",justifyContent:"space-between",alignItems:"center",marginBottom:12}}>
+              <div><div style={{fontWeight:700,fontSize:17,color:C.text}}>New Proceedings Entry</div><div style={{fontSize:11,color:C.muted,marginTop:2}}>Fill all fields and attach document</div></div>
+              <button onClick={onClose} style={{background:C.surfaceHigh,border:`1px solid ${C.border}`,color:C.muted,borderRadius:10,width:32,height:32,fontSize:16,cursor:"pointer",display:"flex",alignItems:"center",justifyContent:"center"}}>✕</button>
+            </div>
+            <div style={{marginBottom:14}}>
+              <div style={{display:"flex",justifyContent:"space-between",marginBottom:5}}><span style={{fontSize:11,color:C.muted}}>{filled} of 3 complete</span><span style={{fontSize:11,color:C.accent,fontWeight:700}}>{progress}%</span></div>
+              <div style={{height:4,background:C.border,borderRadius:4,overflow:"hidden"}}><div style={{height:"100%",width:`${progress}%`,background:`linear-gradient(90deg,${C.accent},${C.success})`,borderRadius:4,transition:"width 0.4s"}}/></div>
+            </div>
+          </div>
+          <div style={{flex:1,overflowY:"auto",padding:"0 20px 20px"}}>
+            <div style={{display:"flex",gap:10,marginBottom:12}}>
+              <div style={{flex:1,background:C.surfaceHigh,borderRadius:12,border:`1px solid ${errors.meeting_date?C.error:C.border}`,padding:"11px 12px"}}>
+                <label style={{fontSize:10,fontWeight:700,color:C.muted,textTransform:"uppercase",letterSpacing:"0.08em",display:"block",marginBottom:7}}>📅 Date *</label>
+                <input type="date" value={fd.meeting_date} max={new Date().toISOString().split("T")[0]} onChange={e=>fld("meeting_date",e.target.value)} style={{width:"100%",background:C.bg,border:`1.5px solid ${errors.meeting_date?C.error:C.border}`,borderRadius:8,padding:"8px 10px",fontSize:12,color:fd.meeting_date?C.text:C.muted,fontFamily:"inherit",outline:"none"}}/>
+                {errors.meeting_date&&<p style={{color:C.error,fontSize:10,marginTop:4}}>⚠ {errors.meeting_date}</p>}
+              </div>
+              <div style={{flex:1,background:C.surfaceHigh,borderRadius:12,border:`1px solid ${errors.meeting_type?C.error:C.border}`,padding:"11px 12px"}}>
+                <label style={{fontSize:10,fontWeight:700,color:C.muted,textTransform:"uppercase",letterSpacing:"0.08em",display:"block",marginBottom:7}}>📌 Type *</label>
+                {MEETING_TYPES.map(t=>{const a=fd.meeting_type===t;return <div key={t} onClick={()=>fld("meeting_type",t)} style={{padding:"6px 10px",borderRadius:8,fontSize:11,fontWeight:a?700:500,border:`1.5px solid ${a?C.accent:C.border}`,background:a?C.accentSoft:"transparent",color:a?C.accent:C.muted,cursor:"pointer",marginBottom:5,userSelect:"none"}}>{t}</div>;})}
+                {errors.meeting_type&&<p style={{color:C.error,fontSize:10,marginTop:3}}>⚠ {errors.meeting_type}</p>}
+              </div>
+            </div>
+            <div style={{background:C.surfaceHigh,borderRadius:14,border:`1px solid ${C.border}`,padding:"14px",marginBottom:12}}>
+              <div style={{fontSize:11,fontWeight:700,color:C.muted,textTransform:"uppercase",letterSpacing:"0.09em",marginBottom:10}}>📋 Agenda Items</div>
+              {agenda.map((item,i)=>(
+                <div key={item.id} style={{display:"flex",gap:8,alignItems:"center",marginBottom:8}}>
+                  <span style={{width:22,height:22,borderRadius:"50%",background:C.accentSoft,border:`1px solid ${C.accent}`,color:C.accent,fontSize:10,fontWeight:700,display:"flex",alignItems:"center",justifyContent:"center",flexShrink:0}}>{i+1}</span>
+                  <input value={item.text} placeholder={`Agenda item ${i+1}`} onChange={e=>setAgenda(a=>a.map(x=>x.id===item.id?{...x,text:e.target.value}:x))} style={{flex:1,background:C.bg,border:`1.5px solid ${C.border}`,borderRadius:8,padding:"8px 11px",fontSize:13,color:C.text,fontFamily:"inherit",outline:"none"}}/>
+                  {agenda.length>1&&<button onClick={()=>setAgenda(a=>a.filter(x=>x.id!==item.id))} style={{background:"none",border:"none",color:C.muted,cursor:"pointer",fontSize:16}}>✕</button>}
+                </div>
+              ))}
+              <button onClick={()=>setAgenda(a=>[...a,{id:Date.now(),text:""}])} style={{background:"none",border:`1px dashed ${C.border}`,color:C.accent,borderRadius:8,padding:"7px 14px",fontSize:12,fontWeight:600,cursor:"pointer",width:"100%",marginTop:4}}>+ Add Item</button>
+            </div>
+            <UploadZone pdfFile={pdfFile} setPdfFile={setPdfFile} pdfComp={pdfComp} setPdfComp={setPdfComp} pdfCompr={pdfCompr} setPdfCompr={setPdfCompr} images={images} setImages={setImages} compr={compr} setCompr={setCompr} errors={errors} errKey="attach" setErrors={setErrors} lightbox={lb} setLightbox={setLb}/>
+            <button onClick={submit} disabled={busy} style={{width:"100%",padding:"15px",borderRadius:13,border:"none",fontSize:15,fontWeight:700,cursor:busy?"not-allowed":"pointer",background:status==="error"?C.error:C.accent,color:"#fff",opacity:busy?0.8:1,display:"flex",alignItems:"center",justifyContent:"center",gap:8}}>
+              {pdfCompr?<><Spin/> Compressing PDF…</>:compr?<><Spin/> Compressing images…</>:status==="loading"?<><Spin/> Saving…</>:status==="error"?"⚠ Save failed — retry":"Submit Proceedings"}
+            </button>
+          </div>
+        </div>
+        {lb!==null&&(
+          <div onClick={()=>setLb(null)} style={{position:"absolute",inset:0,background:"rgba(0,0,0,0.95)",zIndex:400,display:"flex",flexDirection:"column",alignItems:"center",justifyContent:"center",gap:14}}>
+            <img src={images[lb]&&images[lb].preview} alt="" style={{maxWidth:"88%",maxHeight:"65%",borderRadius:10,objectFit:"contain"}}/>
+            <div style={{display:"flex",gap:10}}>
+              {images.length>1&&<><button onClick={e=>{e.stopPropagation();setLb(l=>(l-1+images.length)%images.length);}} style={{background:C.surfaceHigh,border:`1px solid ${C.border}`,color:C.text,borderRadius:10,padding:"8px 16px",fontSize:13,cursor:"pointer"}}>← Prev</button><button onClick={e=>{e.stopPropagation();setLb(l=>(l+1)%images.length);}} style={{background:C.surfaceHigh,border:`1px solid ${C.border}`,color:C.text,borderRadius:10,padding:"8px 16px",fontSize:13,cursor:"pointer"}}>Next →</button></>}
+              <button onClick={e=>{e.stopPropagation();setImages(p=>p.filter((_,i)=>i!==lb));setLb(null);}} style={{background:C.errorSoft,border:`1px solid ${C.error}`,color:C.error,borderRadius:10,padding:"8px 16px",fontSize:13,cursor:"pointer"}}>✕ Delete</button>
+            </div>
+            <div style={{fontSize:11,color:C.muted}}>Photo {lb+1} of {images.length} · tap outside to close</div>
+          </div>
+        )}
+      </>);
+    }
+
+    // ─────────────────────────────────────────────────────────────
+    function NewCashBookSheet({onClose,onSubmit}) {
+      const [fd,setFd]=useState({cb_date:"",closing_balance:""});
+      const [pdfFile,setPdfFile]=useState(null);const [pdfComp,setPdfComp]=useState(null);const [pdfCompr,setPdfCompr]=useState(false);
+      const [images,setImages]=useState([]);const [compr,setCompr]=useState(false);
+      const [errors,setErrors]=useState({});const [status,setStatus]=useState("idle");const [lb,setLb]=useState(null);
+      const filled=[fd.cb_date?1:0,fd.closing_balance?1:0,(pdfFile||images.length)?1:0].reduce((a,b)=>a+b,0);
+      const progress=Math.round((filled/3)*100);const busy=status==="loading"||compr||pdfCompr;
+      const fld=(k,v)=>{setFd(d=>({...d,[k]:v}));setErrors(e=>{const n={...e};delete n[k];return n;});};
+
+      async function submit(){
+        const errs={};
+        if(!fd.cb_date)errs.cb_date="Please select a date";
+        if(!fd.closing_balance)errs.closing_balance="Please enter closing balance";
+        else if(isNaN(Number(fd.closing_balance)))errs.closing_balance="Must be a number";
+        if(!pdfFile&&!images.length)errs.cb_file="Please attach a PDF or capture images";
+        if(Object.keys(errs).length){setErrors(errs);return;}
+        setStatus("loading");
+        try{
+          const entry=await DB.addCashBook({cb_date:fd.cb_date,closing_balance:fd.closing_balance,pdf_name:pdfFile&&pdfFile.name,pdf_size_original:pdfFile&&pdfFile.size,pdf_size_compressed:(pdfComp&&pdfComp.compressedSize)||(pdfFile&&pdfFile.size),pdf_pages:pdfComp&&pdfComp.numPages,images:images.map(i=>({name:i.name,originalSize:i.originalSize,compressedSize:i.compressedSize})),submitted_at:new Date().toISOString()});
+          onSubmit(entry);onClose();
+        }catch(e){console.error(e);setStatus("error");setTimeout(()=>setStatus("idle"),2000);}
+      }
+
+      return(<>
+        <div onClick={onClose} style={{position:"absolute",inset:0,background:"rgba(0,0,0,0.6)",zIndex:200}}/>
+        <div style={{position:"absolute",bottom:0,left:0,right:0,maxHeight:"92%",background:C.surface,borderRadius:"20px 20px 0 0",zIndex:201,display:"flex",flexDirection:"column",animation:"slideUp 0.3s cubic-bezier(0.32,0.72,0,1)",boxShadow:"0 -20px 60px rgba(0,0,0,0.5)"}}>
+          <div style={{padding:"12px 20px 0",flexShrink:0}}>
+            <div style={{width:36,height:4,background:C.border,borderRadius:4,margin:"0 auto 14px"}}/>
+            <div style={{display:"flex",justifyContent:"space-between",alignItems:"center",marginBottom:12}}>
+              <div><div style={{fontWeight:700,fontSize:17,color:C.text}}>New Cash Book Entry</div><div style={{fontSize:11,color:C.muted,marginTop:2}}>Fill details and attach cash book</div></div>
+              <button onClick={onClose} style={{background:C.surfaceHigh,border:`1px solid ${C.border}`,color:C.muted,borderRadius:10,width:32,height:32,fontSize:16,cursor:"pointer",display:"flex",alignItems:"center",justifyContent:"center"}}>✕</button>
+            </div>
+            <div style={{marginBottom:14}}>
+              <div style={{display:"flex",justifyContent:"space-between",marginBottom:5}}><span style={{fontSize:11,color:C.muted}}>{filled} of 3 complete</span><span style={{fontSize:11,color:C.accent,fontWeight:700}}>{progress}%</span></div>
+              <div style={{height:4,background:C.border,borderRadius:4,overflow:"hidden"}}><div style={{height:"100%",width:`${progress}%`,background:`linear-gradient(90deg,${C.success},#1a8f6a)`,borderRadius:4,transition:"width 0.4s"}}/></div>
+            </div>
+          </div>
+          <div style={{flex:1,overflowY:"auto",padding:"0 20px 20px"}}>
+            <div style={{display:"flex",gap:10,marginBottom:12}}>
+              <div style={{flex:1,background:C.surfaceHigh,borderRadius:12,border:`1px solid ${errors.cb_date?C.error:C.border}`,padding:"11px 12px"}}>
+                <label style={{fontSize:10,fontWeight:700,color:C.muted,textTransform:"uppercase",letterSpacing:"0.08em",display:"block",marginBottom:7}}>📅 Date *</label>
+                <input type="date" value={fd.cb_date} max={new Date().toISOString().split("T")[0]} onChange={e=>fld("cb_date",e.target.value)} style={{width:"100%",background:C.bg,border:`1.5px solid ${errors.cb_date?C.error:C.border}`,borderRadius:8,padding:"8px 10px",fontSize:12,color:fd.cb_date?C.text:C.muted,fontFamily:"inherit",outline:"none"}}/>
+                {errors.cb_date&&<p style={{color:C.error,fontSize:10,marginTop:4}}>⚠ {errors.cb_date}</p>}
+              </div>
+              <div style={{flex:1,background:C.surfaceHigh,borderRadius:12,border:`1px solid ${errors.closing_balance?C.error:C.border}`,padding:"11px 12px"}}>
+                <label style={{fontSize:10,fontWeight:700,color:C.muted,textTransform:"uppercase",letterSpacing:"0.08em",display:"block",marginBottom:7}}>💰 Closing Bal *</label>
+                <input type="number" placeholder="₹ 0.00" value={fd.closing_balance} onChange={e=>fld("closing_balance",e.target.value)} style={{width:"100%",background:C.bg,border:`1.5px solid ${errors.closing_balance?C.error:C.border}`,borderRadius:8,padding:"8px 10px",fontSize:12,color:C.text,fontFamily:"inherit",outline:"none"}}/>
+                {errors.closing_balance&&<p style={{color:C.error,fontSize:10,marginTop:4}}>⚠ {errors.closing_balance}</p>}
+              </div>
+            </div>
+            <UploadZone pdfFile={pdfFile} setPdfFile={setPdfFile} pdfComp={pdfComp} setPdfComp={setPdfComp} pdfCompr={pdfCompr} setPdfCompr={setPdfCompr} images={images} setImages={setImages} compr={compr} setCompr={setCompr} errors={errors} errKey="cb_file" setErrors={setErrors} lightbox={lb} setLightbox={setLb}/>
+            <button onClick={submit} disabled={busy} style={{width:"100%",padding:"15px",borderRadius:13,border:"none",fontSize:15,fontWeight:700,cursor:busy?"not-allowed":"pointer",background:status==="error"?C.error:C.success,color:"#fff",opacity:busy?0.8:1,display:"flex",alignItems:"center",justifyContent:"center",gap:8}}>
+              {pdfCompr?<><Spin/> Compressing PDF…</>:compr?<><Spin/> Compressing images…</>:status==="loading"?<><Spin/> Saving…</>:status==="error"?"⚠ Save failed — retry":"Submit Cash Book"}
+            </button>
+          </div>
+        </div>
+        {lb!==null&&(
+          <div onClick={()=>setLb(null)} style={{position:"absolute",inset:0,background:"rgba(0,0,0,0.95)",zIndex:400,display:"flex",flexDirection:"column",alignItems:"center",justifyContent:"center",gap:14}}>
+            <img src={images[lb]&&images[lb].preview} alt="" style={{maxWidth:"88%",maxHeight:"65%",borderRadius:10,objectFit:"contain"}}/>
+            <div style={{display:"flex",gap:10}}>
+              {images.length>1&&<><button onClick={e=>{e.stopPropagation();setLb(l=>(l-1+images.length)%images.length);}} style={{background:C.surfaceHigh,border:`1px solid ${C.border}`,color:C.text,borderRadius:10,padding:"8px 16px",fontSize:13,cursor:"pointer"}}>← Prev</button><button onClick={e=>{e.stopPropagation();setLb(l=>(l+1)%images.length);}} style={{background:C.surfaceHigh,border:`1px solid ${C.border}`,color:C.text,borderRadius:10,padding:"8px 16px",fontSize:13,cursor:"pointer"}}>Next →</button></>}
+              <button onClick={e=>{e.stopPropagation();setImages(p=>p.filter((_,i)=>i!==lb));setLb(null);}} style={{background:C.errorSoft,border:`1px solid ${C.error}`,color:C.error,borderRadius:10,padding:"8px 16px",fontSize:13,cursor:"pointer"}}>✕ Delete</button>
+            </div>
+            <div style={{fontSize:11,color:C.muted}}>Photo {lb+1} of {images.length} · tap outside to close</div>
+          </div>
+        )}
+      </>);
+    }
+
+    // ─────────────────────────────────────────────────────────────
+    function ProceedingCard({sub}) {
+      return(
+        <div style={{background:C.surfaceHigh,borderRadius:14,border:`1px solid ${C.border}`,padding:"16px",marginBottom:14}}>
+          <div style={{display:"flex",justifyContent:"space-between",alignItems:"flex-start"}}>
+            <div><div style={{fontWeight:700,fontSize:15,color:C.text}}>{sub.meeting_type}</div><div style={{fontSize:12,color:C.muted,marginTop:3}}>📅 {new Date(sub.meeting_date+"T12:00:00").toLocaleDateString("en-IN",{day:"numeric",month:"long",year:"numeric"})}</div></div>
+            <span style={{background:"rgba(45,212,160,0.15)",color:C.success,fontSize:10,fontWeight:700,padding:"3px 10px",borderRadius:20,whiteSpace:"nowrap"}}>✓ SYNCED</span>
+          </div>
+          {sub.agenda&&sub.agenda.length>0&&(<><div style={{height:1,background:C.border,margin:"11px 0"}}/><div style={{fontSize:10,fontWeight:700,color:C.muted,textTransform:"uppercase",letterSpacing:"0.08em",marginBottom:6}}>Agenda</div>{sub.agenda.map(a=><div key={a.sno} style={{display:"flex",gap:7,alignItems:"flex-start",marginBottom:4}}><span style={{width:17,height:17,borderRadius:"50%",background:C.accentSoft,border:`1px solid ${C.accent}`,color:C.accent,fontSize:8,fontWeight:700,display:"flex",alignItems:"center",justifyContent:"center",flexShrink:0,marginTop:1}}>{a.sno}</span><span style={{fontSize:12,color:C.text,lineHeight:1.4}}>{a.text}</span></div>)}</>)}
+          <div style={{height:1,background:C.border,margin:"11px 0"}}/>
+          <div style={{display:"flex",gap:7,flexWrap:"wrap"}}>
+            {sub.pdf_name&&<div style={{display:"flex",alignItems:"center",gap:7,background:C.successSoft,borderRadius:9,padding:"7px 11px",border:`1px solid rgba(45,212,160,0.2)`}}><span>📄</span><div><div style={{fontSize:11,fontWeight:600,color:C.text}}>{sub.pdf_name}</div><div style={{fontSize:10,color:C.muted}}>{fmt(sub.pdf_size_compressed)}</div></div></div>}
+            {sub.images&&sub.images.length>0&&<div style={{display:"flex",alignItems:"center",gap:7,background:C.accentSoft,borderRadius:9,padding:"7px 11px",border:`1px solid rgba(79,142,247,0.2)`}}><span>📷</span><div><div style={{fontSize:11,fontWeight:600,color:C.text}}>{sub.images.length} image{sub.images.length>1?"s":""}</div><div style={{fontSize:10,color:C.muted}}>{fmt(sub.images.reduce((a,b)=>a+b.compressedSize,0))}</div></div></div>}
+          </div>
+          <div style={{fontSize:10,color:C.muted,marginTop:10}}>Synced {new Date(sub.synced_at).toLocaleString()}</div>
+        </div>
+      );
+    }
+
+    function CashCard({cb}) {
+      return(
+        <div style={{background:C.surfaceHigh,borderRadius:14,border:`1px solid ${C.border}`,padding:"16px",marginBottom:14}}>
+          <div style={{display:"flex",justifyContent:"space-between",alignItems:"flex-start"}}>
+            <div><div style={{fontWeight:700,fontSize:15,color:C.text}}>📒 Cash Book</div><div style={{fontSize:12,color:C.muted,marginTop:3}}>📅 {new Date(cb.cb_date+"T12:00:00").toLocaleDateString("en-IN",{day:"numeric",month:"long",year:"numeric"})}</div></div>
+            <span style={{background:"rgba(45,212,160,0.15)",color:C.success,fontSize:10,fontWeight:700,padding:"3px 10px",borderRadius:20,whiteSpace:"nowrap"}}>✓ SYNCED</span>
+          </div>
+          <div style={{height:1,background:C.border,margin:"11px 0"}}/>
+          <div style={{background:C.bg,borderRadius:10,padding:"9px 13px",display:"flex",justifyContent:"space-between",alignItems:"center",marginBottom:10}}>
+            <span style={{fontSize:12,color:C.muted,fontWeight:600}}>Closing Balance</span>
+            <span style={{fontSize:15,fontWeight:700,color:C.success}}>₹ {Number(cb.closing_balance).toLocaleString("en-IN")}</span>
+          </div>
+          <div style={{display:"flex",gap:7,flexWrap:"wrap"}}>
+            {cb.pdf_name&&<div style={{display:"flex",alignItems:"center",gap:7,background:C.successSoft,borderRadius:9,padding:"7px 11px",border:`1px solid rgba(45,212,160,0.2)`}}><span>📄</span><div><div style={{fontSize:11,fontWeight:600,color:C.text}}>{cb.pdf_name}</div><div style={{fontSize:10,color:C.muted}}>{fmt(cb.pdf_size_compressed)}</div></div></div>}
+            {cb.images&&cb.images.length>0&&<div style={{display:"flex",alignItems:"center",gap:7,background:C.accentSoft,borderRadius:9,padding:"7px 11px",border:`1px solid rgba(79,142,247,0.2)`}}><span>📷</span><div><div style={{fontSize:11,fontWeight:600,color:C.text}}>{cb.images.length} image{cb.images.length>1?"s":""}</div><div style={{fontSize:10,color:C.muted}}>{fmt(cb.images.reduce((a,b)=>a+b.compressedSize,0))}</div></div></div>}
+          </div>
+          <div style={{fontSize:10,color:C.muted,marginTop:10}}>Synced {new Date(cb.synced_at).toLocaleString()}</div>
+        </div>
+      );
+    }
+
+    // ── MAIN APP ──────────────────────────────────────────────────
+    function App() {
+      const [auth,setAuth]=useState(null);const [showMaster,setShowMaster]=useState(false);
+      const [tab,setTab]=useState("records");const [proceedings,setProceedings]=useState([]);const [cashBooks,setCashBooks]=useState([]);
+      const [showSheet,setShowSheet]=useState(false);const [showCash,setShowCash]=useState(false);const [toast,setToast]=useState(null);
+
+      useEffect(()=>{
+        if(!auth)return;
+        const soc=auth.role==="master"?null:auth.society;
+        DB.getProceedings(soc).then(setProceedings);
+        DB.getCashBook(soc).then(setCashBooks);
+      },[auth]);
+
+      const toast$=(msg,type="success")=>{setToast({msg,type});setTimeout(()=>setToast(null),3000);};
+      const now=new Date().toLocaleTimeString([],{hour:"2-digit",minute:"2-digit"});
+
+      return(<>
+        <div style={{background:C.bg,padding:"12px 20px 6px",display:"flex",justifyContent:"space-between",fontSize:11,color:C.muted,flexShrink:0}}><span>{now}</span><span>📶 🔋</span></div>
+        <div style={{background:C.bg,padding:"4px 18px 12px",borderBottom:`1px solid ${C.border}`,flexShrink:0}}>
+          <div style={{display:"flex",alignItems:"center",justifyContent:"space-between"}}>
+            <div style={{display:"flex",alignItems:"center",gap:9}}>
+              <div style={{width:32,height:32,borderRadius:9,background:C.accentSoft,display:"flex",alignItems:"center",justifyContent:"center",fontSize:16}}>📋</div>
+              <div><div style={{fontSize:15,fontWeight:700,color:C.text}}>Coops Proceedings</div><div style={{fontSize:10,color:C.muted}}>Society records · Secure sync</div></div>
+            </div>
+            {auth&&(
+              <div style={{display:"flex",gap:6}}>
+                {auth.role==="master"&&<button onClick={()=>setShowMaster(v=>!v)} style={{background:showMaster?"rgba(255,210,0,0.2)":"rgba(255,210,0,0.1)",border:"1px solid rgba(255,210,0,0.35)",color:"#f0c040",borderRadius:18,padding:"5px 10px",fontSize:11,fontWeight:700,cursor:"pointer"}}>👑 {showMaster?"← App":"Master"}</button>}
+                <button onClick={()=>{setAuth(null);setShowMaster(false);setProceedings([]);setCashBooks([]);}} style={{background:C.surfaceHigh,border:`1px solid ${C.border}`,color:C.muted,borderRadius:18,padding:"5px 10px",fontSize:11,cursor:"pointer"}}>Sign out</button>
+              </div>
+            )}
+          </div>
+          {auth&&auth.role==="user"&&(
+            <div style={{marginTop:9,background:C.surfaceHigh,borderRadius:10,padding:"7px 12px",display:"flex",gap:10,alignItems:"center"}}>
+              <span style={{fontSize:18}}>👤</span>
+              <div style={{flex:1,minWidth:0}}><div style={{fontSize:12,fontWeight:700,color:C.text}}>{auth.name} <span style={{color:C.accent}}>· {auth.post}</span></div><div style={{fontSize:10,color:C.muted,overflow:"hidden",textOverflow:"ellipsis",whiteSpace:"nowrap"}}>🏢 {auth.society}</div></div>
+            </div>
+          )}
+          {DEMO_MODE&&auth&&(
+            <div style={{marginTop:8,background:"rgba(255,200,0,0.07)",border:"1px solid rgba(255,200,0,0.22)",borderRadius:8,padding:"6px 10px",display:"flex",alignItems:"center",gap:7}}>
+              <span style={{fontSize:12}}>🔥</span><span style={{fontSize:10,color:"#f0c040"}}>Demo mode · add Firebase config in index.html to enable cloud sync</span>
+            </div>
+          )}
+        </div>
+
+        {!auth&&<LoginScreen onLogin={setAuth}/>}
+        {auth&&showMaster&&<MasterDashboard allProceedings={proceedings} allCashBooks={cashBooks}/>}
+        {auth&&!showMaster&&(<>
+          <div style={{display:"flex",background:C.bg,borderBottom:`1px solid ${C.border}`,flexShrink:0}}>
+            {[{id:"records",label:`📋 Proceedings${proceedings.length?` (${proceedings.length})`:""}`},{id:"cashbook",label:`📒 Cash Book${cashBooks.length?` (${cashBooks.length})`:""}`},{id:"settings",label:"⚙️ Config"}].map(({id,label})=>(
+              <div key={id} onClick={()=>setTab(id)} style={{flex:1,padding:"12px 0",textAlign:"center",fontSize:11,fontWeight:tab===id?700:400,color:tab===id?C.accent:C.muted,borderBottom:tab===id?`2px solid ${C.accent}`:"2px solid transparent",cursor:"pointer",transition:"all 0.18s"}}>{label}</div>
+            ))}
+          </div>
+          <div style={{flex:1,overflowY:"auto",padding:"16px 16px 96px"}}>
+            {tab==="records"&&(proceedings.length===0?<div style={{textAlign:"center",padding:"70px 20px",color:C.muted}}><div style={{fontSize:48,marginBottom:14}}>📭</div><div style={{fontWeight:700,color:C.text,fontSize:16,marginBottom:7}}>No proceedings yet</div><div style={{fontSize:12,lineHeight:1.6}}>Tap <strong style={{color:C.accent}}>+</strong> below to add</div></div>:proceedings.map(s=><ProceedingCard key={s.id} sub={s}/>))}
+            {tab==="cashbook"&&(cashBooks.length===0?<div style={{textAlign:"center",padding:"70px 20px",color:C.muted}}><div style={{fontSize:48,marginBottom:14}}>📒</div><div style={{fontWeight:700,color:C.text,fontSize:16,marginBottom:7}}>No cash book entries yet</div><div style={{fontSize:12,lineHeight:1.6}}>Tap <strong style={{color:C.accent}}>+</strong> below to add</div></div>:cashBooks.map(c=><CashCard key={c.id} cb={c}/>))}
+            {tab==="settings"&&(
+              <div>
+                <div style={{background:C.surfaceHigh,borderRadius:14,border:"1px solid rgba(255,200,0,0.3)",padding:"14px",marginBottom:16}}>
+                  <div style={{fontWeight:700,fontSize:13,color:"#f0c040",marginBottom:8}}>🔥 Firebase Setup</div>
+                  <div style={{fontSize:12,color:C.muted,lineHeight:1.7}}>Open <code style={{color:C.accent,background:C.bg,padding:"1px 5px",borderRadius:4}}>index.html</code> in a text editor, paste your Firebase config at the top, and set <code style={{color:C.accent,background:C.bg,padding:"1px 5px",borderRadius:4}}>DEMO_MODE = false</code>.</div>
+                </div>
+                {[{label:"Offline Mode",sub:"Save locally, sync when online",on:true},{label:"Auto-validate",sub:"Show errors as you type",on:true},{label:"Watermark Images",sub:"Stamp date & type on photos",on:false}].map(({label,sub,on})=>(
+                  <div key={label} style={{background:C.surfaceHigh,borderRadius:14,border:`1px solid ${C.border}`,padding:"14px",marginBottom:12,display:"flex",justifyContent:"space-between",alignItems:"center"}}>
+                    <div><div style={{fontWeight:600,fontSize:13,color:C.text}}>{label}</div><div style={{fontSize:11,color:C.muted,marginTop:2}}>{sub}</div></div>
+                    <div style={{width:44,height:25,background:on?C.accent:C.border,borderRadius:20,position:"relative",flexShrink:0}}><div style={{position:"absolute",top:3,left:on?21:3,width:19,height:19,background:"#fff",borderRadius:"50%",transition:"left 0.2s"}}/></div>
+                  </div>
+                ))}
+              </div>
+            )}
+          </div>
+          {(tab==="records"||tab==="cashbook")&&(
+            <button onClick={()=>tab==="records"?setShowSheet(true):setShowCash(true)} style={{position:"absolute",bottom:26,right:20,width:56,height:56,borderRadius:"50%",background:tab==="cashbook"?"linear-gradient(135deg,#2dd4a0,#1a8f6a)":`linear-gradient(135deg,${C.accent},#3a6fd8)`,border:"none",color:"#fff",fontSize:28,cursor:"pointer",display:"flex",alignItems:"center",justifyContent:"center",boxShadow:"0 6px 22px rgba(79,142,247,0.45)",transition:"transform 0.15s"}} onMouseEnter={e=>e.currentTarget.style.transform="scale(1.1)"} onMouseLeave={e=>e.currentTarget.style.transform="scale(1)"}>+</button>
+          )}
+          {showSheet&&<NewProceedingsSheet onClose={()=>setShowSheet(false)} onSubmit={e=>{setProceedings(p=>[e,...p]);toast$("✓ Meeting Record saved!");}}/>}
+          {showCash&&<NewCashBookSheet onClose={()=>setShowCash(false)} onSubmit={e=>{setCashBooks(c=>[e,...c]);toast$("✓ Cash Book entry saved!");}}/>}
+        </>)}
+        {toast&&<div style={{position:"absolute",bottom:30,left:"50%",transform:"translateX(-50%)",background:toast.type==="success"?C.success:C.error,color:"#fff",padding:"11px 20px",borderRadius:28,fontSize:13,fontWeight:600,zIndex:600,whiteSpace:"nowrap",boxShadow:"0 8px 28px rgba(0,0,0,0.5)",animation:"fadeUp 0.3s ease"}}>{toast.msg}</div>}
+      </>);
+    }
+
+    ReactDOM.createRoot(document.getElementById("root")).render(<App/>);
+  </script>
+</body>
+</html>
